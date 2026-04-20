@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Plane Overhead — ADSB.lol</title>
+<title>Peckham Air Radar</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
 <style>
@@ -19,17 +19,31 @@
 </head>
 <body>
 <div id="info">
-  <div id="plane-box" class="fit-box"><div id="plane" class="fit-text">SEARCHING...</div></div>
+  <div id="plane-box" class="fit-box"><div id="plane" class="fit-text">SCANNING...</div></div>
   <div id="route-box" class="fit-box"><div id="route" class="fit-text"></div></div>
   <div id="details-box" class="fit-box"><div id="details" class="fit-text"></div></div>
   <div id="time"></div>
 </div>
 
 <script>
-// CURRENTLY SET TO LONDON/GREENWICH
-const HOME_LAT = 51.4705;
-const HOME_LON = -0.0677;
-const RADIUS_KM = 50; 
+// PECKHAM FLAT COORDINATES
+const HOME_LAT = 51.4742; 
+const HOME_LON = -0.0691;
+const RADIUS_KM = 20; 
+
+/**
+ * Calculates exact KM distance between your flat and the plane
+ */
+function getDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+}
 
 function fitTextToBox(el, { maxFont = 80, minFont = 18 } = {}) {
     const box = el.parentElement;
@@ -49,57 +63,59 @@ async function update() {
     const timeEl = document.getElementById("time");
 
     try {
-        // This Proxy is the "Secret Sauce" that lets GitHub talk to the API
+        // Use proxy to avoid CORS blocks on GitHub Pages
         const apiTarget = `https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`;
         const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(apiTarget)}`;
         
         const res = await fetch(proxyUrl);
-        if (!res.ok) throw new Error("Connection Error");
-        
         const data = await res.json();
 
         if (!data.ac || data.ac.length === 0) {
             planeEl.textContent = "SKY CLEAR";
             routeEl.textContent = "NO TRAFFIC";
-            detailsEl.textContent = "SCANNING RADAR...";
+            detailsEl.textContent = "PECKHAM RADAR ACTIVE";
             return;
         }
 
-        // Pick the closest plane
-        const p = data.ac[0];
+        // Calculate distances and sort so the one directly above you is #1
+        const planes = data.ac.map(p => {
+            p.calc_dist = getDistance(HOME_LAT, HOME_LON, p.lat, p.lon);
+            return p;
+        }).sort((a, b) => a.calc_dist - b.calc_dist);
 
-        // 1. Aircraft Type
-        planeEl.textContent = p.t || p.desc || "AIRCRAFT";
+        const p = planes[0];
 
-        // 2. Route (Origin to Destination)
+        // 1. Plane Description (e.g., Airbus A320)
+        planeEl.textContent = p.desc || p.t || "AIRCRAFT";
+        
+        // 2. Route Logic
         const origin = p.realt_route?.origin?.iata || "???";
         const dest = p.realt_route?.dest?.iata || "???";
         routeEl.textContent = `${origin} ➜ ${dest}`;
         
-        // 3. Airline and Altitude
-        const airline = p.ownOp || p.operator || "PRIVATE";
-        const flight = (p.flight || p.callsign || "N/A").trim();
+        // 3. Airline • Flight • Altitude • Distance
+        const owner = p.ownOp || p.operator || "PRIVATE";
+        const flight = (p.flight || p.callsign || p.r || "N/A").trim();
         const alt = p.alt_baro ? `${p.alt_baro} FT` : "ALT N/A";
+        const dist = p.calc_dist.toFixed(1);
         
-        detailsEl.textContent = `${airline} • ${flight} • ${alt}`;
+        detailsEl.textContent = `${owner} • ${flight} • ${alt} (${dist} KM)`;
 
-        // Auto-fit text
+        // Fit the text to the boxes
         fitTextToBox(planeEl, { maxFont: 80, minFont: 28 });
         fitTextToBox(routeEl, { maxFont: 72, minFont: 26 });
         fitTextToBox(detailsEl, { maxFont: 42, minFont: 18 });
 
-        timeEl.textContent = `RADAR ACTIVE: ${new Date().toLocaleTimeString()}`;
-
+        timeEl.textContent = `RADAR LIVE: ${new Date().toLocaleTimeString()}`;
     } catch (err) {
         console.error(err);
-        timeEl.textContent = "SIGNAL INTERRUPTED - RETRYING...";
+        timeEl.textContent = "RE-SYNCING RADAR...";
     }
 }
 
-// Start immediately
+// Start immediately and refresh every 5 seconds for "FlightRadar" speed
 update();
-// Refresh every 15 seconds
-setInterval(update, 15000);
+setInterval(update, 5000);
 </script>
 </body>
 </html>
