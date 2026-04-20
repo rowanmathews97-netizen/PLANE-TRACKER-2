@@ -19,26 +19,22 @@
 </head>
 <body>
 <div id="info">
-  <div id="plane-box" class="fit-box"><div id="plane" class="fit-text">INITIALIZING...</div></div>
+  <div id="plane-box" class="fit-box"><div id="plane" class="fit-text">SEARCHING...</div></div>
   <div id="route-box" class="fit-box"><div id="route" class="fit-text"></div></div>
   <div id="details-box" class="fit-box"><div id="details" class="fit-text"></div></div>
   <div id="time"></div>
 </div>
 
 <script>
-// UPDATE THESE COORDINATES TO YOUR LOCATION
+// CURRENTLY SET TO LONDON/GREENWICH
 const HOME_LAT = 51.4705;
 const HOME_LON = -0.0677;
 const RADIUS_KM = 50; 
 
-/**
- * Adjusts font size to fit the container perfectly
- */
 function fitTextToBox(el, { maxFont = 80, minFont = 18 } = {}) {
     const box = el.parentElement;
     let font = maxFont;
     el.style.fontSize = font + "px";
-    // Loop until text fits or hits minimum font size
     while (font > minFont) {
         if (el.scrollWidth <= box.clientWidth && el.scrollHeight <= box.clientHeight) break;
         font--;
@@ -53,38 +49,41 @@ async function update() {
     const timeEl = document.getElementById("time");
 
     try {
-        // Direct fetch to ADSB.lol API
-        const res = await fetch(`https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`);
+        // This Proxy is the "Secret Sauce" that lets GitHub talk to the API
+        const apiTarget = `https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`;
+        const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(apiTarget)}`;
         
-        if (!res.ok) throw new Error("API Failure");
+        const res = await fetch(proxyUrl);
+        if (!res.ok) throw new Error("Connection Error");
+        
         const data = await res.json();
 
         if (!data.ac || data.ac.length === 0) {
             planeEl.textContent = "SKY CLEAR";
-            routeEl.textContent = "NO PLANES NEARBY";
-            detailsEl.textContent = "WAITING FOR SIGNAL...";
+            routeEl.textContent = "NO TRAFFIC";
+            detailsEl.textContent = "SCANNING RADAR...";
             return;
         }
 
-        // Target the closest aircraft
+        // Pick the closest plane
         const p = data.ac[0];
 
-        // 1. Plane Type (e.g., Boeing 737)
+        // 1. Aircraft Type
         planeEl.textContent = p.t || p.desc || "AIRCRAFT";
 
-        // 2. Route Info (Handling common ADSB.lol pathing)
+        // 2. Route (Origin to Destination)
         const origin = p.realt_route?.origin?.iata || "???";
         const dest = p.realt_route?.dest?.iata || "???";
         routeEl.textContent = `${origin} ➜ ${dest}`;
         
-        // 3. Metadata (Airline, Flight Number, Altitude)
+        // 3. Airline and Altitude
         const airline = p.ownOp || p.operator || "PRIVATE";
         const flight = (p.flight || p.callsign || "N/A").trim();
         const alt = p.alt_baro ? `${p.alt_baro} FT` : "ALT N/A";
         
         detailsEl.textContent = `${airline} • ${flight} • ${alt}`;
 
-        // Re-calculate font sizes for new content
+        // Auto-fit text
         fitTextToBox(planeEl, { maxFont: 80, minFont: 28 });
         fitTextToBox(routeEl, { maxFont: 72, minFont: 26 });
         fitTextToBox(detailsEl, { maxFont: 42, minFont: 18 });
@@ -92,12 +91,12 @@ async function update() {
         timeEl.textContent = `RADAR ACTIVE: ${new Date().toLocaleTimeString()}`;
 
     } catch (err) {
-        console.error("Fetch Error:", err);
-        timeEl.textContent = "ERROR: RUN VIA LOCAL SERVER OR GITHUB PAGES";
+        console.error(err);
+        timeEl.textContent = "SIGNAL INTERRUPTED - RETRYING...";
     }
 }
 
-// Run immediately on load
+// Start immediately
 update();
 // Refresh every 15 seconds
 setInterval(update, 15000);
