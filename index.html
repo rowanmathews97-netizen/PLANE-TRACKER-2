@@ -31,9 +31,23 @@ const HOME_LAT = 51.4742;
 const HOME_LON = -0.0691;
 const RADIUS_KM = 20; 
 
-/**
- * Calculates exact KM distance between your flat and the plane
- */
+// Airline Translation Dictionary
+const AIRLINE_DB = {
+    'CFE': 'BA CITYFLYER',
+    'BAW': 'BRITISH AIRWAYS',
+    'EZY': 'EASYJET',
+    'EJU': 'EASYJET EUROPE',
+    'RYR': 'RYANAIR',
+    'SWR': 'SWISS AIR',
+    'KLM': 'KLM ROYAL DUTCH',
+    'AFR': 'AIR FRANCE',
+    'VLG': 'VUELING',
+    'ICE': 'ICELANDAIR',
+    'LOG': 'LOGANAIR',
+    'WZZ': 'WIZZ AIR',
+    'WUK': 'WIZZ AIR UK'
+};
+
 function getDistance(lat1, lon1, lat2, lon2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -63,7 +77,7 @@ async function update() {
     const timeEl = document.getElementById("time");
 
     try {
-        // Use proxy to avoid CORS blocks on GitHub Pages
+        // Fetching data via proxy to bypass CORS security
         const apiTarget = `https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`;
         const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(apiTarget)}`;
         
@@ -77,7 +91,7 @@ async function update() {
             return;
         }
 
-        // Calculate distances and sort so the one directly above you is #1
+        // Calculate distances and sort so the absolute closest plane is shown first
         const planes = data.ac.map(p => {
             p.calc_dist = getDistance(HOME_LAT, HOME_LON, p.lat, p.lon);
             return p;
@@ -85,37 +99,36 @@ async function update() {
 
         const p = planes[0];
 
-        // 1. Plane Description (e.g., Airbus A320)
+        // 1. Aircraft Name (e.g., Airbus A321)
         planeEl.textContent = p.desc || p.t || "AIRCRAFT";
         
-        // 2. Route Logic
+        // 2. Route Logic: prioritized lookup
         const origin = p.realt_route?.origin?.iata || "???";
         const dest = p.realt_route?.dest?.iata || "???";
         routeEl.textContent = `${origin} ➜ ${dest}`;
         
-        // 3. Airline • Flight • Altitude • Distance
-        const owner = p.ownOp || p.operator || "PRIVATE";
-        const flight = (p.flight || p.callsign || p.r || "N/A").trim();
+        // 3. Airline translation and flight details
+        const callsign = (p.flight || p.callsign || "").trim();
+        const icaoPrefix = callsign.substring(0, 3);
+        const airline = AIRLINE_DB[icaoPrefix] || p.ownOp || p.operator || "PRIVATE";
+        
         const alt = p.alt_baro ? `${p.alt_baro} FT` : "ALT N/A";
         const dist = p.calc_dist.toFixed(1);
         
-        detailsEl.textContent = `${owner} • ${flight} • ${alt} (${dist} KM)`;
+        detailsEl.textContent = `${airline} • ${callsign || 'N/A'} • ${alt} (${dist} KM)`;
 
-        // Fit the text to the boxes
         fitTextToBox(planeEl, { maxFont: 80, minFont: 28 });
         fitTextToBox(routeEl, { maxFont: 72, minFont: 26 });
         fitTextToBox(detailsEl, { maxFont: 42, minFont: 18 });
 
         timeEl.textContent = `RADAR LIVE: ${new Date().toLocaleTimeString()}`;
     } catch (err) {
-        console.error(err);
-        timeEl.textContent = "RE-SYNCING RADAR...";
+        timeEl.textContent = "SEARCHING FOR SIGNAL...";
     }
 }
 
-// Start immediately and refresh every 5 seconds for "FlightRadar" speed
 update();
-setInterval(update, 5000);
+setInterval(update, 5000); // 5-second "Live" refresh rate
 </script>
 </body>
 </html>
