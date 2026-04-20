@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Plane Overhead — ADSB.lol</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+<style>
+    html, body { margin:0; padding:0; width:100%; height:100%; background: radial-gradient(circle at center, #000010 0%, #000000 100%); color:#FFD700; font-family:'VT323', monospace; overflow:hidden; }
+    body { display:flex; align-items:center; justify-content:center; }
+    #info { width: 720px; padding: 24px; border: 2px solid #FFD700; text-align: left; box-sizing: border-box; min-height: 350px; }
+    .fit-box { width: 100%; margin-bottom: 12px; display: flex; align-items: center; }
+    #plane-box { height: 120px; }
+    #route-box { height: 120px; }
+    #details-box { height: 70px; }
+    .fit-text { width:100%; white-space: normal; overflow:hidden; word-break: normal; line-height:1.05em; }
+    #time { font-size: 1.2em; margin-top: 8px; color: #888; }
+</style>
+</head>
+<body>
+<div id="info">
+  <div id="plane-box" class="fit-box"><div id="plane" class="fit-text">INITIALIZING...</div></div>
+  <div id="route-box" class="fit-box"><div id="route" class="fit-text"></div></div>
+  <div id="details-box" class="fit-box"><div id="details" class="fit-text"></div></div>
+  <div id="time"></div>
+</div>
+
+<script>
+// UPDATE THESE COORDINATES TO YOUR LOCATION
+const HOME_LAT = 51.4705;
+const HOME_LON = -0.0677;
+const RADIUS_KM = 50; 
+
+/**
+ * Adjusts font size to fit the container perfectly
+ */
+function fitTextToBox(el, { maxFont = 80, minFont = 18 } = {}) {
+    const box = el.parentElement;
+    let font = maxFont;
+    el.style.fontSize = font + "px";
+    // Loop until text fits or hits minimum font size
+    while (font > minFont) {
+        if (el.scrollWidth <= box.clientWidth && el.scrollHeight <= box.clientHeight) break;
+        font--;
+        el.style.fontSize = font + "px";
+    }
+}
+
+async function update() {
+    const planeEl = document.getElementById("plane");
+    const routeEl = document.getElementById("route");
+    const detailsEl = document.getElementById("details");
+    const timeEl = document.getElementById("time");
+
+    try {
+        // Direct fetch to ADSB.lol API
+        const res = await fetch(`https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`);
+        
+        if (!res.ok) throw new Error("API Failure");
+        const data = await res.json();
+
+        if (!data.ac || data.ac.length === 0) {
+            planeEl.textContent = "SKY CLEAR";
+            routeEl.textContent = "NO PLANES NEARBY";
+            detailsEl.textContent = "WAITING FOR SIGNAL...";
+            return;
+        }
+
+        // Target the closest aircraft
+        const p = data.ac[0];
+
+        // 1. Plane Type (e.g., Boeing 737)
+        planeEl.textContent = p.t || p.desc || "AIRCRAFT";
+
+        // 2. Route Info (Handling common ADSB.lol pathing)
+        const origin = p.realt_route?.origin?.iata || "???";
+        const dest = p.realt_route?.dest?.iata || "???";
+        routeEl.textContent = `${origin} ➜ ${dest}`;
+        
+        // 3. Metadata (Airline, Flight Number, Altitude)
+        const airline = p.ownOp || p.operator || "PRIVATE";
+        const flight = (p.flight || p.callsign || "N/A").trim();
+        const alt = p.alt_baro ? `${p.alt_baro} FT` : "ALT N/A";
+        
+        detailsEl.textContent = `${airline} • ${flight} • ${alt}`;
+
+        // Re-calculate font sizes for new content
+        fitTextToBox(planeEl, { maxFont: 80, minFont: 28 });
+        fitTextToBox(routeEl, { maxFont: 72, minFont: 26 });
+        fitTextToBox(detailsEl, { maxFont: 42, minFont: 18 });
+
+        timeEl.textContent = `RADAR ACTIVE: ${new Date().toLocaleTimeString()}`;
+
+    } catch (err) {
+        console.error("Fetch Error:", err);
+        timeEl.textContent = "ERROR: RUN VIA LOCAL SERVER OR GITHUB PAGES";
+    }
+}
+
+// Run immediately on load
+update();
+// Refresh every 15 seconds
+setInterval(update, 15000);
+</script>
+</body>
+</html>
