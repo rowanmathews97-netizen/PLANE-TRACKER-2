@@ -6,13 +6,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
 <style>
-    html, body { margin:0; padding:0; width:100%; height:100%; background: radial-gradient(circle at center, #000010 0%, #000000 100%); color:#FFD700; font-family:'VT323', monospace; overflow:hidden; }
+    html, body { margin:0; padding:0; width:100%; height:100%; background: #000; color:#FFD700; font-family:'VT323', monospace; overflow:hidden; }
     body { display:flex; align-items:center; justify-content:center; }
     #info { width: 720px; padding: 24px; border: 2px solid #FFD700; text-align: left; box-sizing: border-box; min-height: 350px; }
     .fit-box { width: 100%; margin-bottom: 12px; display: flex; align-items: center; }
-    #plane-box { height: 120px; }
-    #route-box { height: 120px; }
-    #details-box { height: 70px; }
+    #plane-box { height: 100px; }
+    #route-box { height: 100px; }
+    #details-box { height: 80px; }
     .fit-text { width:100%; white-space: normal; overflow:hidden; word-break: normal; line-height:1.05em; }
     #time { font-size: 1.2em; margin-top: 8px; color: #888; }
 </style>
@@ -26,37 +26,19 @@
 </div>
 
 <script>
-// PECKHAM FLAT COORDINATES
 const HOME_LAT = 51.4742; 
 const HOME_LON = -0.0691;
-const RADIUS_KM = 20; 
+const RADIUS_KM = 30; // Wider radius to ensure we don't miss the approach path
 
-// Airline Translation Dictionary
-const AIRLINE_DB = {
-    'CFE': 'BA CITYFLYER',
-    'BAW': 'BRITISH AIRWAYS',
-    'EZY': 'EASYJET',
-    'EJU': 'EASYJET EUROPE',
-    'RYR': 'RYANAIR',
-    'SWR': 'SWISS AIR',
-    'KLM': 'KLM ROYAL DUTCH',
-    'AFR': 'AIR FRANCE',
-    'VLG': 'VUELING',
-    'ICE': 'ICELANDAIR',
-    'LOG': 'LOGANAIR',
-    'WZZ': 'WIZZ AIR',
-    'WUK': 'WIZZ AIR UK'
-};
+const AIRLINE_DB = { 'LGL': 'LUXAIR', 'CFE': 'BA CITYFLYER', 'BAW': 'BRITISH AIRWAYS' };
+const TYPE_DB = { 'DH8D': 'DASH 8-Q400', 'E190': 'EMBRAER 190' };
 
 function getDistance(lat1, lon1, lat2, lon2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
     const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
+    const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180) * Math.cos(lat2*Math.PI/180) * Math.sin(dLon/2)**2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
 }
 
 function fitTextToBox(el, { maxFont = 80, minFont = 18 } = {}) {
@@ -77,7 +59,6 @@ async function update() {
     const timeEl = document.getElementById("time");
 
     try {
-        // Fetching data via proxy to bypass CORS security
         const apiTarget = `https://api.adsb.lol/v2/lat/${HOME_LAT}/lon/${HOME_LON}/dist/${RADIUS_KM}`;
         const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(apiTarget)}`;
         
@@ -87,11 +68,10 @@ async function update() {
         if (!data.ac || data.ac.length === 0) {
             planeEl.textContent = "SKY CLEAR";
             routeEl.textContent = "NO TRAFFIC";
-            detailsEl.textContent = "PECKHAM RADAR ACTIVE";
             return;
         }
 
-        // Calculate distances and sort so the absolute closest plane is shown first
+        // Sort by DISTANCE to your flat
         const planes = data.ac.map(p => {
             p.calc_dist = getDistance(HOME_LAT, HOME_LON, p.lat, p.lon);
             return p;
@@ -99,23 +79,18 @@ async function update() {
 
         const p = planes[0];
 
-        // 1. Aircraft Name (e.g., Airbus A321)
-        planeEl.textContent = p.desc || p.t || "AIRCRAFT";
+        // Aircraft & Airline Identification
+        const callsign = (p.flight || p.callsign || "").trim();
+        const airline = AIRLINE_DB[callsign.substring(0,3)] || p.ownOp || "PRIVATE";
+        planeEl.textContent = TYPE_DB[p.t] || p.desc || p.t || "AIRCRAFT";
         
-        // 2. Route Logic: prioritized lookup
+        // Deep Route Search
         const origin = p.realt_route?.origin?.iata || "???";
         const dest = p.realt_route?.dest?.iata || "???";
         routeEl.textContent = `${origin} ➜ ${dest}`;
         
-        // 3. Airline translation and flight details
-        const callsign = (p.flight || p.callsign || "").trim();
-        const icaoPrefix = callsign.substring(0, 3);
-        const airline = AIRLINE_DB[icaoPrefix] || p.ownOp || p.operator || "PRIVATE";
-        
         const alt = p.alt_baro ? `${p.alt_baro} FT` : "ALT N/A";
-        const dist = p.calc_dist.toFixed(1);
-        
-        detailsEl.textContent = `${airline} • ${callsign || 'N/A'} • ${alt} (${dist} KM)`;
+        detailsEl.textContent = `${airline} • ${callsign} • ${alt} (${p.calc_dist.toFixed(1)}KM)`;
 
         fitTextToBox(planeEl, { maxFont: 80, minFont: 28 });
         fitTextToBox(routeEl, { maxFont: 72, minFont: 26 });
@@ -123,12 +98,12 @@ async function update() {
 
         timeEl.textContent = `RADAR LIVE: ${new Date().toLocaleTimeString()}`;
     } catch (err) {
-        timeEl.textContent = "SEARCHING FOR SIGNAL...";
+        timeEl.textContent = "SEARCHING...";
     }
 }
 
 update();
-setInterval(update, 5000); // 5-second "Live" refresh rate
+setInterval(update, 4000); // Fast 4-second refresh
 </script>
 </body>
 </html>
