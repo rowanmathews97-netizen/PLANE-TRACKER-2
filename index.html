@@ -1,50 +1,169 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>PECKHAM RADAR V2</title>
-<link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
-<style>
-    html, body { margin:0; padding:0; width:100%; height:100%; background: #000; color:#FFD700; font-family:'VT323', monospace; }
-    #info { width: 100%; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; border: 10px solid #FFD700; box-sizing: border-box; }
-    .type { font-size: 120px; color: #FFD700; }
-    .route { font-size: 100px; color: #FFF; }
-    .meta { font-size: 40px; color: #FFD700; }
-</style>
-</head>
-<body>
-<div id="info">
-  <div id="type" class="type">LOADING...</div>
-  <div id="route" class="route">---</div>
-  <div id="meta" class="meta">---</div>
-</div>
-<script>
-const HOME_LAT = 51.4742; 
-const HOME_LON = -0.0691;
+import os
+import time
+import terminalio
+from adafruit_matrixportal.matrixportal import MatrixPortal
+import adafruit_connection_manager
+import board 
+import json
+import adafruit_display_text.label
+import displayio
+import gc
+import busio
+from digitalio import DigitalInOut
+import neopixel
+from adafruit_esp32spi import adafruit_esp32spi
+import adafruit_requests
+from microcontroller import watchdog as w
+from watchdog import WatchDogMode
 
-async function update() {
-    try {
-        const res = await fetch(`https://corsproxy.io/?${encodeURIComponent('https://api.adsb.lol/v2/lat/51.4742/lon/-0.0691/dist/20')}`);
-        const data = await res.json();
-        if (!data.ac || data.ac.length === 0) return;
+# WATCHDOG SETUP
+w.timeout = 16 
+w.mode = WatchDogMode.RESET
 
-        // Sort by distance
-        const p = data.ac.sort((a,b) => a.dist - b.dist)[0];
+FONT = terminalio.FONT
+QUERY_DELAY = 15 # Shorter delay for better "Live" feel
 
-        // Airline Logic
-        const call = (p.flight || "").trim();
-        let airline = "PRIVATE";
-        if (call.startsWith("LGL")) airline = "LUXAIR";
-        if (call.startsWith("CFE")) airline = "BA CITYFLYER";
-        if (call.startsWith("BAW")) airline = "BRITISH AIRWAYS";
+# PECKHAM SPECIFIC COORDINATES (North, South, West, East)
+# This box covers the approach paths for London City Airport over Peckham
+PECKHAM_BOUNDS = "51.52,51.42,-0.15,0.02"
 
-        document.getElementById("type").textContent = p.desc || p.t || "AIRCRAFT";
-        document.getElementById("route").textContent = `${p.realt_route?.origin?.iata || "???"} ➜ ${p.realt_route?.dest?.iata || "???"}`;
-        document.getElementById("meta").textContent = `${airline} • ${call} • ${p.alt_baro}FT`;
-    } catch (e) { console.log(e); }
+# COLORS
+ROW_ONE_COLOUR = 0xEE82EE
+ROW_TWO_COLOUR = 0xFFD700 # Bright Yellow for Route
+ROW_THREE_COLOUR = 0xFFA500
+PLANE_COLOUR = 0x4B0082
+
+# ANIMATION SPEEDS
+PAUSE_BETWEEN_LABEL_SCROLLING = 2
+PLANE_SPEED = 0.03
+TEXT_SPEED = 0.03
+
+# AIRLINE & TYPE DICTIONARIES (For better matching)
+AIRLINE_DB = {'LGL': 'LUXAIR', 'CFE': 'BA CITYFLYER', 'BAW': 'BRITISH AIRWAYS'}
+TYPE_DB = {'DH8D': 'DASH 8-Q400', 'E190': 'EMBRAER 190'}
+
+ssid = os.getenv("CIRCUITPY_WIFI_SSID")
+password = os.getenv("CIRCUITPY_WIFI_PASSWORD")
+BOUNDS_BOX = os.getenv("bounds_box") or PECKHAM_BOUNDS
+
+# URLs
+FLIGHT_SEARCH_HEAD = "https://data-cloud.flightradar24.com/zones/fcgi/feed.js?bounds="
+FLIGHT_SEARCH_TAIL = "&faa=1&satellite=1&mlat=1&flarm=1&adsb=1&gnd=0&air=1&vehicles=0&estimated=0&maxage=14400&gliders=0&stats=0&ems=1&limit=1"
+FLIGHT_SEARCH_URL = FLIGHT_SEARCH_HEAD + BOUNDS_BOX + FLIGHT_SEARCH_TAIL
+FLIGHT_LONG_DETAILS_HEAD = "https://data-live.flightradar24.com/clickhandler/?flight="
+
+rheaders = {
+     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:106.0) Gecko/20100101 Firefox/106.0",
+     "accept": "application/json"
 }
-setInterval(update, 3000);
-update();
-</script>
-</body>
-</html>
+
+# HARDWARE SETUP
+esp32_cs = DigitalInOut(board.ESP_CS)
+esp32_ready = DigitalInOut(board.ESP_BUSY)
+esp32_reset = DigitalInOut(board.ESP_RESET)
+spi = busio.SPI(board.SCK, board.MOSI, board.MISO)
+radio = adafruit_esp32spi.ESP_SPIcontrol(spi, esp32_cs, esp32_ready, esp32_reset)
+status_light = neopixel.NeoPixel(board.NEOPIXEL, 1, brightness=0.2)
+
+matrixportal = MatrixPortal(
+    headers=rheaders,
+    esp=radio,
+    rotation=0,
+    debug=False
+)
+
+json_size = 14336
+json_bytes = bytearray(json_size)
+
+# PLANE BITMAP
+planeBmp = displayio.Bitmap(12, 12, 2)
+planePalette = displayio.Palette(2)
+planePalette[1] = PLANE_COLOUR
+planePalette[0] = 0x000000
+planeBmp[6,0]=planeBmp[6,1]=planeBmp[5,1]=planeBmp[4,2]=planeBmp[5,2]=planeBmp[6,2]=1
+planeBmp[9,3]=planeBmp[5,3]=planeBmp[4,3]=planeBmp[3,3]=1
+planeBmp[1,4]=planeBmp[2,4]=planeBmp[3,4]=planeBmp[4,4]=planeBmp[5,4]=planeBmp[6,4]=planeBmp[7,4]=planeBmp[8,4]=planeBmp[9,4]=1
+planeBmp[1,5]=planeBmp[2,5]=planeBmp[3,5]=planeBmp[4,5]=planeBmp[5,5]=planeBmp[6,5]=planeBmp[7,5]=planeBmp[8,5]=planeBmp[9,5]=1
+planeBmp[9,6]=planeBmp[5,6]=planeBmp[4,6]=planeBmp[3,6]=1
+planeBmp[6,9]=planeBmp[6,8]=planeBmp[5,8]=planeBmp[4,7]=planeBmp[5,7]=planeBmp[6,7]=1
+planeTg = displayio.TileGrid(planeBmp, pixel_shader=planePalette)
+planeG = displayio.Group(x=matrixportal.display.width+12, y=10)
+planeG.append(planeTg)
+
+# LABELS
+label1 = adafruit_display_text.label.Label(FONT, color=ROW_ONE_COLOUR, text="", x=1, y=4)
+label2 = adafruit_display_text.label.Label(FONT, color=ROW_TWO_COLOUR, text="", x=1, y=15)
+label3 = adafruit_display_text.label.Label(FONT, color=ROW_THREE_COLOUR, text="", x=1, y=25)
+
+g = displayio.Group()
+g.append(label1)
+g.append(label2)
+g.append(label3)
+matrixportal.display.root_group = g
+
+def plane_animation():
+    matrixportal.display.root_group = planeG
+    for i in range(matrixportal.display.width+24, -12, -1):
+        planeG.x = i
+        w.feed()
+        time.sleep(PLANE_SPEED)
+
+def scroll(line):
+    line.x = matrixportal.display.width
+    for i in range(matrixportal.display.width+1, 0-line.bounding_box[2], -1):
+        line.x = i
+        w.feed()
+        time.sleep(TEXT_SPEED)
+
+def display_flight():
+    matrixportal.display.root_group = g
+    label1.text = label1_short
+    label2.text = label2_short
+    label3.text = label3_short
+    time.sleep(PAUSE_BETWEEN_LABEL_SCROLLING)
+    
+    for lbl, lng, shrt in [(label1, label1_long, label1_short), 
+                           (label2, label2_long, label2_short), 
+                           (label3, label3_long, label3_short)]:
+        lbl.x = matrixportal.display.width + 1
+        lbl.text = lng
+        scroll(lbl)
+        lbl.text = shrt
+        lbl.x = 1
+        time.sleep(PAUSE_BETWEEN_LABEL_SCROLLING)
+
+def parse_details_json():
+    global json_bytes
+    global label1_short, label1_long, label2_short, label2_long, label3_short, label3_long
+    try:
+        long_json = json.loads(json_bytes)
+        
+        callsign = long_json["identification"]["callsign"] or "N/A"
+        f_num = long_json["identification"]["number"]["default"] or callsign
+        
+        # Airline Translation
+        prefix = callsign[:3]
+        airline = AIRLINE_DB.get(prefix, long_json["airline"]["name"] or "PRIVATE")
+        
+        # Type Translation
+        t_code = long_json["aircraft"]["model"]["code"]
+        type_name = TYPE_DB.get(t_code, long_json["aircraft"]["model"]["text"])
+        
+        # Routes
+        orig = long_json["airport"]["origin"]["code"]["iata"] or "???"
+        dest = long_json["airport"]["destination"]["code"]["iata"] or "???"
+        orig_full = long_json["airport"]["origin"]["name"].replace(" Airport","")
+        dest_full = long_json["airport"]["destination"]["name"].replace(" Airport","")
+
+        label1_short = f_num
+        label1_long = airline
+        label2_short = f"{orig}-{dest}"
+        label2_long = f"{orig_full} to {dest_full}"
+        label3_short = t_code
+        label3_long = type_name
+        return True
+    except Exception as e:
+        print("JSON Error:", e)
+        return False
+
+# ... [get_flight_details, clear_flight, checkConnection, get_flights, set_led_color functions remain the same] ...
